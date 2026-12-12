@@ -50,9 +50,9 @@ class MultiSourceSearchRP(Component):
     ]
 
     outputs = [
-        Output(name="papers_text", display_name="Papers (text)", method="papers_text"),
-        Output(name="papers_table", display_name="Papers (table)", method="papers_table"),
-        Output(name="papers_context", display_name="Papers (for LLM)", method="papers_context"),
+        Output(name="papers_text", display_name="Papers (text)", method="papers_text", group_outputs=True),
+        Output(name="papers_table", display_name="Papers (table)", method="papers_table", group_outputs=True),
+        Output(name="papers_context", display_name="Papers (for LLM)", method="papers_context", group_outputs=True),
     ]
 
     # ------------------------------------------------------------------ helpers

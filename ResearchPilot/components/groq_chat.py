@@ -1,4 +1,5 @@
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -45,7 +46,7 @@ class GroqChatRP(Component):
         ),
     ]
 
-    outputs = [Output(name="response", display_name="Model Response", method="respond")]
+    outputs = [Output(name="response", display_name="Model Response", method="respond", group_outputs=True)]
 
     def respond(self) -> Message:
         model = str(self.model or "").strip()
@@ -69,25 +70,34 @@ class GroqChatRP(Component):
         if model.startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = self.reasoning_effort or "low"
 
-        req = urllib.request.Request(
-            GROQ_URL,
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-                # Groq's firewall can reject Python's default user agent
-                "User-Agent": "ResearchPilot/0.1",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
-            raise ValueError(f"Groq returned HTTP {e.code}: {detail}") from e
-        except urllib.error.URLError as e:
-            raise ValueError(f"Could not reach Groq: {e}") from e
+        data = None
+        for attempt in range(3):
+            req = urllib.request.Request(
+                GROQ_URL,
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                    # Groq's firewall can reject Python's default user agent
+                    "User-Agent": "ResearchPilot/0.1",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    data = json.loads(resp.read())
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 2:
+                    # Per-minute token limit: wait as long as Groq asks, then try again
+                    wait = min(60, int(float(e.headers.get("retry-after", "20") or 20)) + 1)
+                    self.log(f"Groq rate limit: waiting {wait}s")
+                    time.sleep(wait)
+                    continue
+                detail = e.read().decode("utf-8", "replace")
+                raise ValueError(f"Groq returned HTTP {e.code}: {detail}") from e
+            except urllib.error.URLError as e:
+                raise ValueError(f"Could not reach Groq: {e}") from e
 
         text = (data["choices"][0]["message"].get("content") or "").strip()
         usage = data.get("usage", {})

@@ -31,8 +31,8 @@ class CitationCheckerRP(Component):
     ]
 
     outputs = [
-        Output(name="checked_report", display_name="Checked Report", method="checked_report"),
-        Output(name="summary", display_name="Check Summary", method="summary_only"),
+        Output(name="checked_report", display_name="Checked Report", method="checked_report", group_outputs=True),
+        Output(name="summary", display_name="Check Summary", method="summary_only", group_outputs=True),
     ]
 
     # ---------- core ----------
@@ -43,6 +43,10 @@ class CitationCheckerRP(Component):
 
         report = str(self.report or "")
         papers_text = str(self.papers or "")
+
+        # 0. Remove invisible characters (zero-width spaces etc.) that can hide citations from the checker
+        report = re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]", "", report)
+        papers_text = re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]", "", papers_text)
 
         # 1. Normalise bracket styles the model likes to use
         for left, right in (("【", "】"), ("〖", "〗"), ("［", "］")):
@@ -90,6 +94,17 @@ class CitationCheckerRP(Component):
                 s = re.sub(r"^([-*•]|\d+\.)\s+", "", s)
                 uncited_bullets.append(s[:90] + ("…" if len(s) > 90 else ""))
 
+        # 6. Prose paragraphs (not headings, bullets or table rows) with no citation
+        uncited_prose = []
+        for line in body.splitlines():
+            s = line.strip()
+            if (not s or s.startswith(("#", "|", "---")) or re.match(r"^([-*•]|\d+\.)\s+", s)
+                    or len(s) < 40):
+                continue
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", s):
+                if len(sentence) >= 40 and not find_ids(sentence):
+                    uncited_prose.append(sentence[:90] + ("…" if len(sentence) > 90 else ""))
+
         status = "✅ PASS" if not invalid else "❌ FAIL – invented citation(s) found"
         lines = [
             "### Citation check",
@@ -104,6 +119,9 @@ class CitationCheckerRP(Component):
         if uncited_bullets:
             lines.append(f"- Bullet points with no citation: {len(uncited_bullets)}")
             lines += [f"  - {b}" for b in uncited_bullets]
+        if uncited_prose:
+            lines.append(f"- Sentences with no citation: {len(uncited_prose)}")
+            lines += [f"  - {x}" for x in uncited_prose]
         if not allowed:
             lines.append("- ⚠️ No source papers received. Is 'Papers (for LLM)' connected?")
 
