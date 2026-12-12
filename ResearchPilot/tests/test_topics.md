@@ -14,4 +14,8 @@ Rerun these after every stage. Write down what came back, so you can show progre
 
 | Date | Stage | Topic # | Papers returned | Relevant (your judgement) | Notes |
 |---|---|---|---|---|---|
-| | | | | | |
+| 2026-12-13 | 1B (keywords) | 1 | 10 | 8 | ✏️ e.g. 2 papers only mention RAG briefly |
+| 2026-12-13 | 1B (keywords) | 2 | ✏️ | ✏️ | ✏️ |
+| 2026-12-13 | 1B (keywords) | 3 | ✏️ | ✏️ | ✏️ |
+| 2026-12-13 | 1B (keywords) | 4 | ✏️ | ✏️ | ✏️ |
+| 2026-12-13 | 1B (keywords) | 5 | ✏️ | ✏️ | ✏️ |
