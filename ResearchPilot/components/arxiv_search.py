@@ -1,3 +1,4 @@
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,7 @@ class ArxivSearchRP(Component):
     outputs = [
         Output(name="papers_text", display_name="Papers (text)", method="papers_text"),
         Output(name="papers_table", display_name="Papers (table)", method="papers_table"),
+        Output(name="papers_context", display_name="Papers (for LLM)", method="papers_context"),
     ]
 
     # ---------- helpers ----------
@@ -83,8 +85,10 @@ class ArxivSearchRP(Component):
             for link in entry.findall("a:link", ATOM):
                 if link.get("title") == "pdf":
                     pdf_url = link.get("href", "").replace("http://", "https://")
+            full_id = abs_url.rsplit("/abs/", 1)[-1]
             papers.append({
-                "arxiv_id": abs_url.rsplit("/abs/", 1)[-1],
+                "arxiv_id": full_id,
+                "cite_id": re.sub(r"v\d+$", "", full_id),
                 "title": title,
                 "authors": ", ".join(clean(a.findtext("a:name", namespaces=ATOM)) for a in entry.findall("a:author", ATOM)),
                 "published": (entry.findtext("a:published", namespaces=ATOM) or "")[:10],
@@ -115,3 +119,19 @@ class ArxivSearchRP(Component):
                 f"{abstract}"
             )
         return Message(text="\n\n---\n\n".join(blocks))
+
+    def papers_context(self) -> Message:
+        """Full abstracts in a compact format for an LLM. Each paper is labelled with its citation ID."""
+        papers = self._fetch()
+        if not papers:
+            return Message(text="NO PAPERS FOUND.")
+        blocks = []
+        for p in papers:
+            blocks.append(
+                f"[{p['cite_id']}] {p['title']}\n"
+                f"Authors: {p['authors']}\n"
+                f"Year: {p['published'][:4]}\n"
+                f"URL: {p['url']}\n"
+                f"Abstract: {p['abstract']}"
+            )
+        return Message(text="\n\n".join(blocks))
