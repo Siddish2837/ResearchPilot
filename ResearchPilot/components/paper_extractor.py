@@ -19,8 +19,11 @@ For EACH paper return:
 - "problem": the problem it addresses (one short sentence, or "Not stated")
 - "method": what it proposes or does (one short sentence, or "Not stated")
 - "data": datasets, benchmarks or study setting named in the abstract (or "Not stated")
-- "results": list of findings. Each item: {{"text": short finding, "evidence": exact quote}}
-- "stated_gaps": open problems, limitations or future work the abstract EXPLICITLY mentions.
+- "results": EVERY distinct finding the abstract reports (main result, numbers, secondary discoveries;
+  usually 2-4 for a study, often 0 for a review). Each item: {{"text": short finding, "evidence": exact quote}}
+- "field_problems": shortcomings of EXISTING work or open problems in the field that the abstract says
+  motivate the paper (e.g. "X is scarce", "current methods lack Y"). Each item: {{"text": ..., "evidence": exact quote}}
+- "stated_gaps": limitations of THIS paper or future work it explicitly mentions.
   Each item: {{"text": short description, "evidence": exact quote}}. Empty list if none are stated.
 
 EVIDENCE RULES (strict):
@@ -144,12 +147,13 @@ class PaperExtractorRP(Component):
             item = extracted.get(pid)
             card = {"cite_id": pid, "title": p["title"], "year": p.get("year"), "type": p.get("type", ""),
                     "url": p.get("url", ""), "authors": p.get("authors", ""), "extracted": bool(item),
-                    "problem": "", "method": "", "data": "", "results": [], "stated_gaps": [], "abstract": abstract}
+                    "problem": "", "method": "", "data": "", "results": [], "field_problems": [], "stated_gaps": [],
+                    "abstract": abstract}
             if item:
                 for f in ("problem", "method", "data"):
                     card[f] = str(item.get(f) or "Not stated").strip()
                 abstract_numbers = _numbers(abstract)
-                for field in ("results", "stated_gaps"):
+                for field in ("results", "field_problems", "stated_gaps"):
                     for x in item.get(field) or []:
                         if not isinstance(x, dict):
                             continue
@@ -185,9 +189,11 @@ class PaperExtractorRP(Component):
                 blocks.append(f"{head}\nAbstract: {c['abstract']}")
                 continue
             res = "\n".join(f"  - {r['text']}" for r in c["results"]) or "  - (no verified results)"
+            fp = "\n".join(f"  - {g['text']}" for g in c["field_problems"]) or "  - (none stated in abstract)"
             gaps = "\n".join(f"  - {g['text']}" for g in c["stated_gaps"]) or "  - (none stated in abstract)"
             blocks.append(f"{head}\nProblem: {c['problem']}\nMethod: {c['method']}\nData: {c['data']}\n"
-                          f"Verified results:\n{res}\nStated gaps/limitations:\n{gaps}")
+                          f"Verified results:\n{res}\nOpen problems in the field (stated):\n{fp}\n"
+                          f"Own limitations/future work (stated):\n{gaps}")
         return Message(text="\n\n".join(blocks))
 
     def extraction_report(self) -> Message:
@@ -202,5 +208,6 @@ class PaperExtractorRP(Component):
             "cite_id": c["cite_id"], "title": c["title"], "year": c["year"], "type": c["type"],
             "problem": c["problem"], "method": c["method"], "data": c["data"],
             "results": " | ".join(r["text"] for r in c["results"]),
+            "field_problems": " | ".join(g["text"] for g in c["field_problems"]),
             "stated_gaps": " | ".join(g["text"] for g in c["stated_gaps"]),
         } for c in self._run()["cards"]])
