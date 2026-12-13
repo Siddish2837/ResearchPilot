@@ -1,0 +1,4 @@
+streamlit[auth]>=1.66
+requests>=2.31
+python-dotenv>=1.0
+pypdf>=4.0

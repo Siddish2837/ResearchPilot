@@ -17,3 +17,5 @@ desktop.ini
 
 # Local caches of API responses
 cache/
+
+.streamlit/secrets.toml

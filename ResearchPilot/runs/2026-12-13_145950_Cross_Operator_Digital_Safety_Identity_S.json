@@ -1,0 +1,20 @@
+{
+  "topic": "Cross-Operator Digital Safety Identity System for Swappable EV Batteries",
+  "started": "2026-12-13T14:59:50.438248",
+  "backend": "direct",
+  "options": {
+    "depth": "Deep",
+    "period": "Automatic",
+    "strictness": "Balanced"
+  },
+  "settings": {
+    "n_subquestions": 4,
+    "keep": 12,
+    "min_relevance": 5,
+    "year_from": 0,
+    "auto_recent": true
+  },
+  "key": "owner",
+  "seconds": 0.5,
+  "error": "[Errno 2] No such file or directory: 'S:\\\\researchpilot-claude\\\\ResearchPilot\\\\components\\\\report_assembler.py'"
+}

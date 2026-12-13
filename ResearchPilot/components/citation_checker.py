@@ -57,6 +57,47 @@ class CitationCheckerRP(Component):
         # 2. The allowed IDs = papers that were actually retrieved
         allowed = {_base(m) for m in SOURCE_LINE.findall(papers_text) if ARXIV_ID.match(m.strip())}  # ignore "[Full text · …]"
 
+        # 2b. Method names → paper IDs, taken from the source titles ("KiRAG: ..." → KiRAG; "Corrective Retrieval
+        #     Augmented Generation" → CRAG). Used to add citations to sentences that name a method but cite nothing.
+        names = {}
+        for pid, title in re.findall(r"^\[([^\]]+)\]\s+(.+)$", papers_text, re.M):
+            pid = _base(pid)
+            if pid not in allowed:
+                continue
+            head = title.split(":", 1)[0].strip()
+            if ":" in title and 1 <= len(head.split()) <= 2 and re.search(r"[A-Z].*[A-Z]|-", head):
+                names.setdefault(head, pid)
+            caps = [w for w in re.split(r"[\s\-]+", title.split(":", 1)[0]) if w[:1].isupper()]
+            acro = "".join(w[0] for w in caps)
+            if len(caps) == len(title.split(":", 1)[0].replace("-", " ").split()) and 3 <= len(acro) <= 6 and acro != "RAG":
+                names.setdefault(acro, pid)
+
+        def has_cite(text: str) -> bool:
+            return any(ARXIV_ID.match(t.strip()) for inner in BRACKETS.findall(text)
+                       for t in re.split(r"[,;]\s*", inner))
+
+        auto_added = []
+        ref_at = REFERENCES_HEADING.search(report)
+        head_part, tail_part = (report[: ref_at.start()], report[ref_at.start():]) if ref_at else (report, "")
+        new_lines = []
+        for line in head_part.splitlines():
+            st = line.strip()
+            if names and st and not st.startswith(("#", "|")) and len(st) >= 40:
+                sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", line)
+                for k, sent in enumerate(sentences):
+                    if has_cite(sent):
+                        continue
+                    hits = [pid for name, pid in names.items() if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", sent)]
+                    hits = sorted(set(hits), key=lambda x: int(re.sub(r"\D", "", x) or 0))
+                    if hits:
+                        cites = " ".join(f"[{h}]" for h in hits)
+                        m = re.search(r"([.!?])\s*$", sent)
+                        sentences[k] = (sent[: m.start()] + f" {cites}" + m.group(1)) if m else f"{sent} {cites}"
+                        auto_added.append(f"{', '.join(hits)} ← \"{sent.strip()[:60]}…\"")
+                line = " ".join(sentences)
+            new_lines.append(line)
+        report = "\n".join(new_lines) + (("\n" + tail_part) if tail_part else "")
+
         # 3. Split body vs References so coverage counts only real use in the text
         ref_match = REFERENCES_HEADING.search(report)
         body = report[: ref_match.start()] if ref_match else report
@@ -99,6 +140,8 @@ class CitationCheckerRP(Component):
             s = line.strip()
             if re.match(r"^([-*•]|\d+\.)\s+", s) and not find_ids(s):
                 s = re.sub(r"^([-*•]|\d+\.)\s+", "", s)
+                if s.endswith(":") or (len(s.split()) <= 6 and not s.endswith(".")):  # a sub-heading written as a bullet
+                    continue
                 uncited_bullets.append(s[:90] + ("…" if len(s) > 90 else ""))
 
         # 6. Prose paragraphs (not headings, bullets or table rows) with no citation
@@ -126,6 +169,9 @@ class CitationCheckerRP(Component):
         if uncited_bullets:
             lines.append(f"- Bullet points with no citation: {len(uncited_bullets)}")
             lines += [f"  - {b}" for b in uncited_bullets]
+        if auto_added:
+            lines.append(f"- Citations added automatically to {len(auto_added)} sentence(s) that named a method:")
+            lines += [f"  - {a}" for a in auto_added]
         if uncited_prose:
             lines.append(f"- Sentences with no citation: {len(uncited_prose)}")
             lines += [f"  - {x}" for x in uncited_prose]

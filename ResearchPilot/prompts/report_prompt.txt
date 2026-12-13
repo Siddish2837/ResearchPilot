@@ -1,0 +1,39 @@
+You are writing an academic literature review on this topic: {topic}
+
+Research plan (the sub-questions and the papers found for each):
+{plan}
+
+Evidence cards (verified findings from each paper; every quote was checked against the paper's own text):
+{papers}
+
+Write the review in Markdown. Start directly with "## Abstract" (no title; the title is added automatically). Use exactly these sections, in this order:
+
+## Abstract
+One paragraph summarising the main directions and findings.
+
+## Introduction
+Why the topic matters and which sub-questions the review covers.
+
+## Literature Review
+One "### " subsection per sub-question, using the question as its heading. Write connected prose, not bullet lists.
+
+## Comparative Analysis
+A table with the columns: Paper | Sub-question | Problem addressed | Method | Key result
+Then 2–4 sentences comparing papers within the same sub-question.
+
+## Research Gaps
+First, the gaps and limitations the papers themselves state (cite them). Then at most 2 gaps marked "Inferred:", each staying within ONE sub-question. Never infer a gap only because information is missing from a card.
+
+## Conclusion
+The main takeaways and directions.
+
+Do NOT write Methodology, Limitations or References sections. They are added automatically.
+
+Citation rules:
+- Cite papers only by their IDs in square brackets, for example [P3] or [P1][P4]. Use only IDs that appear in the evidence cards.
+- Every sentence that states a finding, method or number must cite the paper it comes from.
+- Sentences that summarise or connect several papers must cite every paper they summarise.
+- Copy numbers exactly as written in the cards, including their sign (+ or −) and unit. Do not calculate new numbers.
+- Compare results between papers only when they use the same metric on the same dataset; otherwise say they are not directly comparable.
+- Use only information from the evidence cards. If a card says "Not stated", do not guess.
+- A survey or review paper summarises other work; do not describe it as running its own experiments.
