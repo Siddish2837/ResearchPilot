@@ -144,6 +144,8 @@ class PaperRankerRP(Component):
                 "year": int(_num(row.get("year"), 0) or 0), "venue": str(row.get("venue") or ""),
                 "sources": str(row.get("sources") or ""), "citations": _num(row.get("citations")),
                 "url": str(row.get("url") or ""), "abstract": str(row.get("abstract") or ""),
+                "doi": str(row.get("doi") or ""), "arxiv_id": str(row.get("arxiv_id") or ""),
+                "pdf_url": str(row.get("pdf_url") or ""),
             })
         n_in = len(papers)
         this_year = datetime.date.today().year
@@ -237,5 +239,5 @@ class PaperRankerRP(Component):
 
     def papers_table(self) -> DataFrame:
         cols = ["cite_id", "score", "relevance", "recency", "impact", "multi", "type", "year", "title",
-                "authors", "venue", "sources", "citations", "url", "abstract"]
+                "authors", "venue", "sources", "citations", "url", "doi", "arxiv_id", "pdf_url", "abstract"]
         return DataFrame([{c: p.get(c) for c in cols} for p in self._run()["chosen"]])

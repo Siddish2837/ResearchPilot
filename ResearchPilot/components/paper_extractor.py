@@ -11,24 +11,25 @@ from lfx.schema.message import Message
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-EXTRACT_PROMPT = """You extract facts from paper abstracts for a literature review.
-Use ONLY what each abstract explicitly says. Never add outside knowledge.
+EXTRACT_PROMPT = """You extract facts from research papers for a literature review.
+Each paper's TEXT is its abstract, sometimes followed by passages from the full paper marked [Full text · section].
+Use ONLY what the TEXT explicitly says. Never add outside knowledge.
 
 For EACH paper return:
 - "id": the paper ID exactly as given (e.g. "P1")
 - "problem": the problem it addresses (one short sentence, or "Not stated")
 - "method": what it proposes or does (one short sentence, or "Not stated")
-- "data": datasets, benchmarks or study setting named in the abstract (or "Not stated")
-- "results": EVERY distinct finding the abstract reports (main result, numbers, secondary discoveries;
+- "data": datasets, benchmarks or study setting named in the text (or "Not stated")
+- "results": EVERY distinct finding the text reports (main result, numbers, secondary discoveries;
   usually 2-4 for a study, often 0 for a review). Each item: {{"text": short finding, "evidence": exact quote}}
 - "field_problems": shortcomings of EXISTING work or open problems in the field that the abstract says
   motivate the paper (e.g. "X is scarce", "current methods lack Y"). Each item: {{"text": ..., "evidence": exact quote}}
-- "stated_gaps": limitations of THIS paper or future work it explicitly mentions.
+- "stated_gaps": limitations of THIS paper or future work it explicitly mentions (full-text passages often contain these).
   Each item: {{"text": short description, "evidence": exact quote}}. Empty list if none are stated.
 
 EVIDENCE RULES (strict):
-- "evidence" must be copied word-for-word from that paper's abstract, 5-25 words.
-- Keep every number exactly as written in the abstract.
+- "evidence" must be copied word-for-word from that paper's TEXT, 5-25 words.
+- Keep every number exactly as written in the TEXT.
 - If you cannot quote evidence for an item, leave the item out.
 
 PAPERS:
@@ -75,6 +76,8 @@ class PaperExtractorRP(Component):
         SecretStrInput(name="api_key", display_name="Groq API Key", required=True),
         StrInput(name="model", display_name="Extraction model", value="openai/gpt-oss-20b"),
         IntInput(name="max_tokens", display_name="Max tokens", value=5000),
+        IntInput(name="batch_size", display_name="Papers per call", value=4,
+                 info="Smaller batches = more reliable extraction (and fewer mixed-up papers), but more calls."),
     ]
 
     outputs = [
@@ -125,28 +128,48 @@ class PaperExtractorRP(Component):
         papers = [{k: ("" if v is None else v) for k, v in row.items()} for row in df.to_dict("records")]
         by_id = {str(p.get("cite_id")): p for p in papers}
 
-        listing = "\n\n".join(f"[{p['cite_id']}] {p['title']}\nAbstract: {p['abstract']}" for p in papers)
-        notes, extracted = [], {}
-        try:
+        for p in papers:
+            p["text"] = str(p.get("source_text") or p.get("abstract") or "")
+        notes, extracted, calls = [], {}, 0
+
+        def run_batch(batch: list[dict]) -> None:
+            nonlocal calls
+            listing = "\n\n".join(f"[{p['cite_id']}] {p['title']}\nTEXT: {p['text']}" for p in batch)
+            allowed = {str(p["cite_id"]) for p in batch}
+            calls += 1
             text = self._call(EXTRACT_PROMPT.format(papers=listing))
             match = re.search(r"\{.*\}", text, re.S)
             for item in (json.loads(match.group(0)).get("papers", []) if match else []):
                 pid = str(item.get("id", "")).strip("[] ")
-                if pid in by_id:
+                if pid in allowed:  # only accept papers that were actually in this batch
                     extracted[pid] = item
-            if not extracted:
-                notes.append("⚠️ Extractor returned no usable JSON; cards fall back to raw abstracts")
-        except Exception as e:  # pipeline must keep working
-            notes.append(f"⚠️ Extraction failed ({e}); cards fall back to raw abstracts")
 
-        kept_total = dropped_total = 0
+        size = max(1, int(self.batch_size or 4))
+        for i in range(0, len(papers), size):
+            try:
+                run_batch(papers[i:i + size])
+            except Exception as e:  # one failed batch must not stop the others
+                notes.append(f"⚠️ Batch {i // size + 1} failed ({str(e)[:120]})")
+        missing = [p for p in papers if str(p["cite_id"]) not in extracted]
+        if missing:  # one retry for papers the model skipped
+            for i in range(0, len(missing), size):
+                try:
+                    run_batch(missing[i:i + size])
+                except Exception as e:
+                    notes.append(f"⚠️ Retry failed ({str(e)[:120]})")
+        still = [str(p["cite_id"]) for p in papers if str(p["cite_id"]) not in extracted]
+        if still:
+            notes.append(f"⚠️ Not extracted (card shows raw text instead): {', '.join(still)}")
+
+        kept_total = dropped_total = kept_fulltext = 0
         dropped_items = []
         cards = []
         for p in papers:
-            pid, abstract = str(p["cite_id"]), str(p["abstract"])
+            pid, abstract = str(p["cite_id"]), p["text"]  # verify against everything the model was shown
             item = extracted.get(pid)
             card = {"cite_id": pid, "title": p["title"], "year": p.get("year"), "type": p.get("type", ""),
                     "url": p.get("url", ""), "authors": p.get("authors", ""), "extracted": bool(item),
+                    "fulltext": "[Full text" in abstract,
                     "problem": "", "method": "", "data": "", "results": [], "field_problems": [], "stated_gaps": [],
                     "abstract": abstract}
             if item:
@@ -160,20 +183,24 @@ class PaperExtractorRP(Component):
                         claim, ev = str(x.get("text", "")).strip(), str(x.get("evidence", "")).strip()
                         reason = None
                         if not _grounded(ev, abstract):
-                            reason = "quote not found in abstract"
+                            reason = "quote not found in source text"
                         elif not _numbers(claim) <= abstract_numbers:
-                            reason = f"number(s) {sorted(_numbers(claim) - abstract_numbers)} not in abstract"
+                            reason = f"number(s) {sorted(_numbers(claim) - abstract_numbers)} not in source text"
                         if reason:
                             dropped_total += 1
                             dropped_items.append(f"{pid} {field}: {claim[:70]} ({reason})")
                         else:
                             kept_total += 1
-                            card[field].append({"text": claim, "evidence": ev})
+                            from_full = not _grounded(ev, str(p.get("abstract") or ""))
+                            kept_fulltext += from_full
+                            card[field].append({"text": claim, "evidence": ev, "from_full_text": from_full})
             cards.append(card)
 
         n_ok = sum(c["extracted"] for c in cards)
-        notes.insert(0, f"Papers extracted: {n_ok} of {len(cards)}")
+        notes.insert(0, f"Papers extracted: {n_ok} of {len(cards)} ({calls} LLM calls, {size} papers per call)")
         notes.append(f"Verified items kept: {kept_total} · dropped as ungrounded: {dropped_total}")
+        n_ft = sum(1 for p in papers if "[Full text" in p["text"])
+        notes.append(f"Papers with full-text passages: {n_ft} · items whose evidence came from full text: {kept_fulltext}")
         self.status = f"{n_ok}/{len(cards)} extracted · {kept_total} verified items · {dropped_total} dropped"
         result = {"cards": cards, "notes": notes, "dropped": dropped_items}
         self._result = result
@@ -184,13 +211,15 @@ class PaperExtractorRP(Component):
         blocks = []
         for c in self._run()["cards"]:
             head = (f"[{c['cite_id']}] {c['title']}\nAuthors: {c['authors'] or 'n/a'}\n"
-                    f"Year: {c['year'] or 'n/a'} | Type: {c['type'] or 'n/a'} | URL: {c['url']}")
+                    f"Year: {c['year'] or 'n/a'} | Type: {c['type'] or 'n/a'} | "
+                    f"Read: {'abstract + full-text passages' if c['fulltext'] else 'abstract only'} | URL: {c['url']}")
             if not c["extracted"]:
-                blocks.append(f"{head}\nAbstract: {c['abstract']}")
+                blocks.append(f"{head}\nText: {c['abstract']}")
                 continue
-            res = "\n".join(f"  - {r['text']}" for r in c["results"]) or "  - (no verified results)"
-            fp = "\n".join(f"  - {g['text']}" for g in c["field_problems"]) or "  - (none stated in abstract)"
-            gaps = "\n".join(f"  - {g['text']}" for g in c["stated_gaps"]) or "  - (none stated in abstract)"
+            tag = lambda x: " (full text)" if x.get("from_full_text") else ""
+            res = "\n".join(f"  - {r['text']}{tag(r)}" for r in c["results"]) or "  - (no verified results)"
+            fp = "\n".join(f"  - {g['text']}{tag(g)}" for g in c["field_problems"]) or "  - (none stated)"
+            gaps = "\n".join(f"  - {g['text']}{tag(g)}" for g in c["stated_gaps"]) or "  - (none stated)"
             blocks.append(f"{head}\nProblem: {c['problem']}\nMethod: {c['method']}\nData: {c['data']}\n"
                           f"Verified results:\n{res}\nOpen problems in the field (stated):\n{fp}\n"
                           f"Own limitations/future work (stated):\n{gaps}")
@@ -200,7 +229,7 @@ class PaperExtractorRP(Component):
         r = self._run()
         text = "### Extraction\n" + "\n".join(f"- {n}" for n in r["notes"])
         if r["dropped"]:
-            text += "\n\n**Dropped (could not be verified against the abstract):**\n" + "\n".join(f"- {d}" for d in r["dropped"])
+            text += "\n\n**Dropped (could not be verified against the source text):**\n" + "\n".join(f"- {d}" for d in r["dropped"])
         return Message(text=text)
 
     def table(self) -> DataFrame:

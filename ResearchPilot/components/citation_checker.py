@@ -61,10 +61,17 @@ class CitationCheckerRP(Component):
         ref_match = REFERENCES_HEADING.search(report)
         body = report[: ref_match.start()] if ref_match else report
 
+        def expand(inner: str) -> str:
+            # "P5-P8" / "P5–8" → "P5, P6, P7, P8" so ranges can't hide an invalid ID
+            def rng(m):
+                a, b = int(m.group(1)), int(m.group(2))
+                return ", ".join(f"P{i}" for i in range(a, b + 1)) if 0 < b - a < 30 else m.group(0)
+            return re.sub(r"P(\d{1,3})\s*[-\u2010-\u2015]\s*P?(\d{1,3})", rng, inner)
+
         def find_ids(text: str) -> list[str]:
             found = []
             for inner in BRACKETS.findall(text):
-                for token in re.split(r"[,;]\s*", inner):
+                for token in re.split(r"[,;]\s*", expand(inner)):
                     token = token.strip()
                     if ARXIV_ID.match(token):
                         found.append(_base(token))
@@ -79,7 +86,7 @@ class CitationCheckerRP(Component):
         # 4. Mark invented IDs visibly inside the report
         def mark(match: re.Match) -> str:
             inner = match.group(1)
-            tokens = [t.strip() for t in re.split(r"[,;]\s*", inner)]
+            tokens = [t.strip() for t in re.split(r"[,;]\s*", expand(inner))]
             if any(ARXIV_ID.match(t) and _base(t) not in allowed for t in tokens):
                 return f"[{inner} ⚠️ NOT IN SOURCES]"
             return match.group(0)
