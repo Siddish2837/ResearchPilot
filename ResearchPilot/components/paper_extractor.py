@@ -70,6 +70,27 @@ def _groq_limit(body: str) -> tuple[bool, float, str]:
     return bool(kind and kind.group(2) == "day"), secs, desc
 
 
+def _parse_papers(text: str) -> list[dict]:
+    """Parse the extractor's JSON; if it is broken or cut off, salvage every complete paper object."""
+    m = re.search(r"[\[{].*[\]}]", text or "", re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+            items = data.get("papers", []) if isinstance(data, dict) else data if isinstance(data, list) else []
+            return [x for x in items if isinstance(x, dict)]
+        except ValueError:
+            pass
+    dec, items = json.JSONDecoder(), []
+    for mm in re.finditer(r'\{\s*"id"\s*:', text or ""):
+        try:
+            obj, _ = dec.raw_decode(text, mm.start())
+            if isinstance(obj, dict):
+                items.append(obj)
+        except ValueError:
+            continue
+    return items
+
+
 def _numbers(s: str) -> set:
     return {n.rstrip(".") for n in re.findall(r"\d+(?:[.,]\d+)?", s or "")}
 
@@ -115,7 +136,9 @@ class PaperExtractorRP(Component):
                          "User-Agent": "ResearchPilot/0.4"})
             try:
                 with urllib.request.urlopen(req, timeout=90) as resp:
-                    return json.loads(resp.read())["choices"][0]["message"].get("content") or ""
+                    choice = json.loads(resp.read())["choices"][0]
+                self._truncated = choice.get("finish_reason") == "length"
+                return choice["message"].get("content") or ""
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")
                 if e.code == 400 and "response_format" in body:
@@ -155,16 +178,17 @@ class PaperExtractorRP(Component):
             listing = "\n\n".join(f"[{p['cite_id']}] {p['title']}\nTEXT: {p['text']}" for p in batch)
             allowed = {str(p["cite_id"]) for p in batch}
             calls += 1
+            self._truncated = False
             text = self._call(EXTRACT_PROMPT.format(papers=listing))
-            match = re.search(r"[\[{].*[\]}]", text, re.S)
-            data = json.loads(match.group(0)) if match else {}
-            items = data.get("papers", []) if isinstance(data, dict) else data if isinstance(data, list) else []
-            for item in items:
-                if not isinstance(item, dict):  # skip malformed entries (e.g. plain strings) instead of failing the batch
-                    continue
+            got = 0
+            for item in _parse_papers(text):
                 pid = str(item.get("id", "")).strip("[] ")
                 if pid in allowed:  # only accept papers that were actually in this batch
                     extracted[pid] = item
+                    got += 1
+            if self._truncated:
+                notes.append(f"⚠️ Output cut off at Max tokens ({len(batch)} papers in the call; {got} salvaged). "
+                             f"Raise Max tokens or lower Papers per call.")
 
         size = max(1, int(self.batch_size or 4))
         for i in range(0, len(papers), size):
@@ -172,13 +196,18 @@ class PaperExtractorRP(Component):
                 run_batch(papers[i:i + size])
             except Exception as e:  # one failed batch must not stop the others
                 notes.append(f"⚠️ Batch {i // size + 1} failed ({str(e)[:220]})")
-        missing = [p for p in papers if str(p["cite_id"]) not in extracted]
-        if missing and not any("DAILY limit" in n for n in notes):  # one retry for papers the model skipped
-            for i in range(0, len(missing), size):
+        # Retry missing papers in SMALLER batches (never repeat the identical request)
+        retry_size = size
+        while retry_size > 1 and not any("DAILY limit" in n for n in notes):
+            missing = [p for p in papers if str(p["cite_id"]) not in extracted]
+            if not missing:
+                break
+            retry_size = max(1, retry_size // 2)
+            for i in range(0, len(missing), retry_size):
                 try:
-                    run_batch(missing[i:i + size])
+                    run_batch(missing[i:i + retry_size])
                 except Exception as e:
-                    notes.append(f"⚠️ Retry failed ({str(e)[:220]})")
+                    notes.append(f"⚠️ Retry ({retry_size} per call) failed ({str(e)[:220]})")
         still = [str(p["cite_id"]) for p in papers if str(p["cite_id"]) not in extracted]
         if still:
             notes.append(f"⚠️ Not extracted (card shows raw text instead): {', '.join(still)}")

@@ -38,6 +38,9 @@ Rules:
   (good: "How does graph-based retrieval improve multi-hop question answering in RAG?").
 - Do NOT use generic categories such as "main approaches", "applications", "use cases", "challenges",
   "architectures" or "evaluation metrics" on their own.
+- Describe each direction as a TECHNIQUE FAMILY or problem area that several papers share
+  (e.g. "iterative retrieval", "corrective retrieval", "graph-based retrieval"). Never build a sub-question
+  around one paper, and never copy a paper's title words or method name into the sub-question or search phrases.
 - The sub-questions must not overlap.
 For each sub-question give exactly 2 search phrases:
 - phrase 1: the main subject of the topic (1-3 words, standard terminology, acronyms expanded)
@@ -376,7 +379,7 @@ class ResearchAgentRP(Component):
         plan = []
         try:
             for i, q in enumerate(self._llm_json(PLAN_PROMPT.format(topic=topic, n=n_sq, titles=titles)).get("subquestions", [])[:n_sq], 1):
-                kws = [_clean(k) for k in (q.get("keywords") or []) if _clean(k)][:2]
+                kws = [" ".join(_clean(k).split()[:3]) for k in (q.get("keywords") or []) if _clean(k)][:2]
                 if q.get("question") and kws:
                     plan.append({"id": f"Q{i}", "question": _clean(q["question"]), "keywords": kws, "tried": [kws]})
         except Exception as e:
