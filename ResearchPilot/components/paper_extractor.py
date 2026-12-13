@@ -59,6 +59,17 @@ def _grounded(evidence: str, abstract: str) -> bool:
     return len(words) >= 5 and sum(w in ab_words for w in words) / len(words) >= 0.9
 
 
+def _groq_limit(body: str) -> tuple[bool, float, str]:
+    """Parse Groq's 429 message → (is_daily_limit, seconds_to_wait, short description)."""
+    kind = re.search(r"on (tokens|requests) per (minute|day)(?: \((\w+)\))?", body or "")
+    wait = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s", body or "")
+    secs = 0.0
+    if wait:
+        secs = int(wait.group(1) or 0) * 3600 + int(wait.group(2) or 0) * 60 + float(wait.group(3))
+    desc = f"{kind.group(1)} per {kind.group(2)}" if kind else "rate limit"
+    return bool(kind and kind.group(2) == "day"), secs, desc
+
+
 def _numbers(s: str) -> set:
     return {n.rstrip(".") for n in re.findall(r"\d+(?:[.,]\d+)?", s or "")}
 
@@ -97,7 +108,7 @@ class PaperExtractorRP(Component):
         }
         if body["model"].startswith("openai/gpt-oss"):
             body["reasoning_effort"] = "low"
-        for attempt in range(3):
+        for attempt in range(6):
             req = urllib.request.Request(
                 GROQ_URL, data=json.dumps(body).encode("utf-8"), method="POST",
                 headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
@@ -106,15 +117,22 @@ class PaperExtractorRP(Component):
                 with urllib.request.urlopen(req, timeout=90) as resp:
                     return json.loads(resp.read())["choices"][0]["message"].get("content") or ""
             except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")
                 if e.code == 400 and "response_format" in body:
                     body.pop("response_format")
                     continue
-                if e.code == 429 and attempt < 2:
-                    wait = min(60, int(float(e.headers.get("retry-after", "20") or 20)) + 1)
-                    self.log(f"Groq rate limit: waiting {wait}s")
-                    time.sleep(wait)
-                    continue
-                raise ValueError(f"Groq HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}") from e
+                if e.code == 429:
+                    daily, secs, desc = _groq_limit(detail)
+                    if daily:
+                        raise ValueError(f"DAILY limit ({desc}) reached for {body['model']}; resets in about "
+                                         f"{int(secs // 60)} min. Switch this node's model (each Groq model has its "
+                                         f"own daily limit) or wait.") from e
+                    if attempt < 5:
+                        wait = min(90.0, max(secs, float(e.headers.get("retry-after", "10") or 10)) + 2)
+                        self.log(f"Groq {desc} limit: waiting {wait:.0f}s")
+                        time.sleep(wait)
+                        continue
+                raise ValueError(f"Groq HTTP {e.code}: {detail[:300]}") from e
         raise ValueError("Groq: too many retries")
 
     # ------------------------------------------------------------------ main
@@ -138,8 +156,12 @@ class PaperExtractorRP(Component):
             allowed = {str(p["cite_id"]) for p in batch}
             calls += 1
             text = self._call(EXTRACT_PROMPT.format(papers=listing))
-            match = re.search(r"\{.*\}", text, re.S)
-            for item in (json.loads(match.group(0)).get("papers", []) if match else []):
+            match = re.search(r"[\[{].*[\]}]", text, re.S)
+            data = json.loads(match.group(0)) if match else {}
+            items = data.get("papers", []) if isinstance(data, dict) else data if isinstance(data, list) else []
+            for item in items:
+                if not isinstance(item, dict):  # skip malformed entries (e.g. plain strings) instead of failing the batch
+                    continue
                 pid = str(item.get("id", "")).strip("[] ")
                 if pid in allowed:  # only accept papers that were actually in this batch
                     extracted[pid] = item
@@ -149,14 +171,14 @@ class PaperExtractorRP(Component):
             try:
                 run_batch(papers[i:i + size])
             except Exception as e:  # one failed batch must not stop the others
-                notes.append(f"⚠️ Batch {i // size + 1} failed ({str(e)[:120]})")
+                notes.append(f"⚠️ Batch {i // size + 1} failed ({str(e)[:220]})")
         missing = [p for p in papers if str(p["cite_id"]) not in extracted]
-        if missing:  # one retry for papers the model skipped
+        if missing and not any("DAILY limit" in n for n in notes):  # one retry for papers the model skipped
             for i in range(0, len(missing), size):
                 try:
                     run_batch(missing[i:i + size])
                 except Exception as e:
-                    notes.append(f"⚠️ Retry failed ({str(e)[:120]})")
+                    notes.append(f"⚠️ Retry failed ({str(e)[:220]})")
         still = [str(p["cite_id"]) for p in papers if str(p["cite_id"]) not in extracted]
         if still:
             notes.append(f"⚠️ Not extracted (card shows raw text instead): {', '.join(still)}")

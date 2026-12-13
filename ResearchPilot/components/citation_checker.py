@@ -55,7 +55,7 @@ class CitationCheckerRP(Component):
         report = re.sub(r"[ \t]{2,}\[", " [", report)  # no double spaces before a citation
 
         # 2. The allowed IDs = papers that were actually retrieved
-        allowed = {_base(m) for m in SOURCE_LINE.findall(papers_text)}
+        allowed = {_base(m) for m in SOURCE_LINE.findall(papers_text) if ARXIV_ID.match(m.strip())}  # ignore "[Full text · …]"
 
         # 3. Split body vs References so coverage counts only real use in the text
         ref_match = REFERENCES_HEADING.search(report)
